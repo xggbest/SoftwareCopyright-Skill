@@ -20,61 +20,63 @@ def join_items(items: list[str], limit: int = 4) -> str:
 
 
 def plain_manual_text(text: str) -> str:
-    value = text
-    replacements = {
-        "多 Agent": "多智能体",
-        "多 agent": "多智能体",
-        "业务逻辑": "使用过程",
-        "前端页面": "软件页面",
-        "前端": "界面",
-        "后端服务": "系统服务",
-        "后端": "系统服务",
-        "接口": "数据通道",
-        "组件": "页面组成部分",
-        "路由": "页面入口",
-        "状态管理": "状态记录",
-        "数据持久化": "数据保存",
-        "异步任务": "后台处理任务",
-        "任务队列": "任务处理服务",
-        "模型": "智能服务",
-        "调度中心": "协调中心",
-        "结构化依据": "后续说明",
-        "高成本生成": "耗时较长的内容生成",
-    }
-    for source, target in replacements.items():
-        value = value.replace(source, target)
-    value = re.sub(r"(?<![A-Za-z])Agent(?![A-Za-z])", "智能体", value)
-    value = re.sub(r"(?<![A-Za-z])agent(?![A-Za-z])", "智能体", value)
-    value = re.sub(r"\b(?!Node\.js\b)[A-Za-z]+\.js\b", "相关软件能力", value)
-    value = re.sub(r"\bReact\b|\bVue\b|\bVite\b|\bNext\b|\bNext\.js\b|\bFastAPI\b|\bLangGraph\b|\bCelery\b|\bSSE\b", "相关软件能力", value)
-    value = re.sub(r"相关软件能力、相关软件能力", "相关软件能力", value)
-    value = re.sub(r"多智能体\s+协作", "多智能体协作", value)
-    return value
+    """Keep model-authored wording as-is; only trim surrounding whitespace.
+
+    Wording is never rewritten by keyword here. The same word means different
+    things in different domains (e.g. "模型" is a mesh or 3D model in CAE/BIM
+    software and an LLM in AI apps), so any replacement table breaks some
+    projects. Technical wording is reported by ``technical_term_hits`` in the
+    self-review instead, and the model rewrites ``manual_modules`` itself.
+    """
+    return str(text).strip()
 
 
 def plain_feature_name(name: str) -> str:
     value = plain_manual_text(str(name))
-    value = value.replace("Chat", "对话")
-    return value.strip() or "核心功能"
+    return value or "核心功能"
 
 
+# Only terms that describe how the software is built, never what it does for
+# the user. Domain words such as 模型、接口、组件、框架、路由 are deliberately
+# absent: they are ordinary business vocabulary in many projects.
 TECHNICAL_TERMS = [
     "技术实现",
     "代码实现",
     "源码结构",
-    "框架",
+    "前端页面",
+    "后端服务",
     "接口封装",
     "状态管理",
     "异步任务",
     "任务队列",
     "数据持久化",
     "业务逻辑",
-    "React",
-    "Next.js",
-    "FastAPI",
-    "LangGraph",
-    "Celery",
 ]
+
+TECHNICAL_TERM_PATTERNS = [
+    r"(?<![A-Za-z])React(?![A-Za-z])",
+    r"(?<![A-Za-z])Vue(?![A-Za-z])",
+    r"(?<![A-Za-z])Vite(?![A-Za-z])",
+    r"(?<![A-Za-z])Next\.js(?![A-Za-z])",
+    r"(?<![A-Za-z])FastAPI(?![A-Za-z])",
+    r"(?<![A-Za-z])LangGraph(?![A-Za-z])",
+    r"(?<![A-Za-z])Celery(?![A-Za-z])",
+]
+
+
+def technical_term_hits(text: str) -> list[str]:
+    """Return one issue per technical term found, with a short context snippet."""
+    hits: list[str] = []
+    patterns = [re.escape(term) for term in TECHNICAL_TERMS] + TECHNICAL_TERM_PATTERNS
+    for pattern in patterns:
+        match = re.search(pattern, text)
+        if not match:
+            continue
+        start = max(0, match.start() - 12)
+        end = min(len(text), match.end() + 12)
+        snippet = text[start:end].replace("\n", " ").strip()
+        hits.append(f"存在偏技术表达：{match.group(0)}（“…{snippet}…”），请在 manual_modules 中改写为用户视角的说法")
+    return hits
 
 TEMPLATE_MARKERS = [
     "重要功能之一",
@@ -95,6 +97,9 @@ TEMPLATE_MARKERS = [
     "操作结果与反馈：",
     "功能特点根据当前项目资料",
     "软件围绕",
+    "手册用于",
+    "账号进入、业务创建",
+    "再选择或创建业务对象",
 ]
 
 AI_TONE_MARKERS = [
@@ -129,7 +134,7 @@ def manual_section_body(text: str, title: str) -> str:
 
 def manual_quality_issues(text: str, modules: list[dict[str, Any]]) -> list[str]:
     issues: list[str] = []
-    required_sections = ["相关文档", "说明", "功能特点", "系统要求", "常见问题解答", "术语表"]
+    required_sections = ["说明", "功能特点", "系统要求", "常见问题解答", "术语表"]
     for title in required_sections:
         if not manual_section_body(text, title):
             issues.append(f"缺少通用手册章节：{title}")
@@ -138,9 +143,7 @@ def manual_quality_issues(text: str, modules: list[dict[str, Any]]) -> list[str]
     related_body = manual_section_body(text, "相关文档")
     if related_body and "| 文档名称 |" not in related_body:
         issues.append("相关文档章节应使用表格指向配套文档")
-    for term in TECHNICAL_TERMS:
-        if term in text:
-            issues.append(f"存在偏技术表达：{term}")
+    issues.extend(technical_term_hits(text))
     for marker in TEMPLATE_MARKERS:
         if marker in text:
             issues.append(f"存在模板化表达：{marker}")
@@ -381,10 +384,12 @@ def remove_opening_definition(text: str, software_name: str) -> str:
 
 def flow_summary(flow: list[str], modules: list[dict[str, Any]]) -> str:
     if flow:
-        pieces = [strip_sentence_punctuation(plain_manual_text(item)) for item in flow[:4]]
+        # Keep every step the model wrote; truncating to the first few steps
+        # used to drop the end of the workflow (checking results, saving).
+        pieces = [strip_sentence_punctuation(plain_manual_text(item)) for item in flow]
         pieces = [item for item in pieces if item]
         if pieces:
-            return "；".join(pieces) + "。"
+            return "".join(piece + "。" for piece in pieces)
     names = [module["feature"] for module in modules[:4]]
     if names:
         return f"用户可依次使用{natural_join(names)}等页面完成主要工作。"
@@ -427,9 +432,10 @@ def normalize_related_documents(business: dict[str, Any] | None) -> list[dict[st
                         "description": describe_related_doc(name),
                     }
                 )
-    if not rows:
-        for name in ("总体设计", "详细设计", "测试案例"):
-            rows.append({"name": name, "target": f"《{name}》", "description": describe_related_doc(name)})
+    # No fallback rows: software copyright review only receives one document
+    # (usually this manual), so listing design/test documents that do not exist
+    # or are not submitted only confuses the examiner. Without real entries the
+    # chapter is omitted.
     return rows
 
 
@@ -545,14 +551,6 @@ def tidy_manual_output(text: str) -> str:
         "用户主要处理处理": "用户主要处理",
         "主要处理承载一次": "主要围绕一次",
         "用户可以看到用户可以看到": "用户可以看到",
-        "处理结束后会反馈空对话": "处理结束后会显示空对话",
-        "在AI ": "在 AI ",
-        "把StudioAgent": "把 StudioAgent",
-        "页面上的StudioAgent": "页面上的 StudioAgent",
-        "看到StudioAgent": "看到 StudioAgent",
-        "提供StudioAgent": "提供 StudioAgent",
-        "进入StudioAgent": "进入 StudioAgent",
-        "保证StudioAgent": "保证 StudioAgent",
     }
     value = text
     for source, target in replacements.items():
@@ -595,8 +593,6 @@ def append_flow_canonical(lines: list[str], software_name: str, flow: list[str],
         [
             section_heading(start_index, "典型使用流程"),
             "",
-            f"用户完成一次完整业务时，通常先进入{software_name}，再选择或创建业务对象，随后按照页面提示处理内容并查看结果。",
-            "",
             flow_summary(flow, []),
             "",
         ]
@@ -616,8 +612,7 @@ def render_manual_canonical(
     manual_sections: list[Any] | None = None,
     business: dict[str, Any] | None = None,
 ) -> str:
-    industry_text = "相关业务" if not industry or industry == "待用户确认" else industry
-    user_text = join_items([user for user in users if user != "待用户确认"]) or "实际使用人员"
+    user_items = [strip_sentence_punctuation(str(user)) for user in users or [] if str(user).strip() and user != "待用户确认"]
     positioning_text = remove_opening_definition(positioning, software_name)
     core_value_text = clean_field(core_value, "软件可以帮助用户统一处理相关业务资料，并减少重复操作。")
     flow = operation_flow
@@ -625,51 +620,63 @@ def render_manual_canonical(
     system_rows = normalize_system_requirements(business)
     faq_items = normalize_faq(business, software_name)
     glossary_items = normalize_glossary(business, modules, software_name)
+    # Model-written manual_sections paragraphs are kept in full. A section
+    # titled “系统要求” is placed under the requirements table; every other
+    # section supplements the 说明 chapter.
     overview_paragraphs: list[str] = []
+    requirement_paragraphs: list[str] = []
     for section in manual_sections or []:
-        if isinstance(section, dict) and section.get("paragraphs") and len(overview_paragraphs) < 4:
-            overview_paragraphs.extend(as_text_list(section.get("paragraphs"))[:2])
+        if not isinstance(section, dict) or not section.get("paragraphs"):
+            continue
+        paragraphs = [str(item).strip() for item in section.get("paragraphs") or [] if str(item).strip()]
+        if str(section.get("title") or "").strip() == "系统要求":
+            requirement_paragraphs.extend(paragraphs)
+        else:
+            overview_paragraphs.extend(paragraphs)
 
-    lines = [f"# {software_name}操作手册", "", section_heading(1, "相关文档"), ""]
-    lines.extend(["| 文档名称 | 指向资料 | 说明 |", "| --- | --- | --- |"])
-    for item in related_documents:
-        lines.append(f"| {item['name']} | {item['target']} | {item['description']} |")
+    section_no = 1
+    lines = [f"# {software_name}操作手册", ""]
+    if related_documents:
+        lines.extend([section_heading(section_no, "相关文档"), ""])
+        lines.extend(["| 文档名称 | 指向资料 | 说明 |", "| --- | --- | --- |"])
+        for item in related_documents:
+            lines.append(f"| {item['name']} | {item['target']} | {item['description']} |")
+        lines.append("")
+        section_no += 1
     lines.extend(
         [
-            "",
-            section_heading(2, "说明"),
-            "",
-            f"{software_name} {version}适用于{industry_text}场景。用户进入系统后，可以围绕实际工作内容完成账号进入、业务创建、过程查看、结果确认和资料管理等操作。",
-            "",
-            f"日常使用时，{user_text}可以按照页面提示从入口进入相应页面，查看当前业务状态，并根据页面中的按钮、输入框、列表或弹窗继续处理。{core_value_text}",
+            section_heading(section_no, "说明"),
             "",
         ]
     )
+    # The 说明 chapter only uses model-authored content from the confirmed
+    # business understanding. Fixed sentences such as “账号进入、业务创建……”
+    # or “本手册用于说明……” were removed: they appeared verbatim in every
+    # manual regardless of the software and read as boilerplate.
     if positioning_text:
         lines.extend([positioning_text, ""])
-    for paragraph in overview_paragraphs:
-        lines.extend([paragraph, ""])
+    if core_value_text:
+        lines.extend([core_value_text, ""])
+    if overview_paragraphs:
+        for paragraph in overview_paragraphs:
+            lines.extend([paragraph, ""])
+    elif user_items:
+        lines.extend([f"{software_name}主要供以下人员使用：{'；'.join(user_items)}。", ""])
     lines.extend(
         [
-            "本手册用于说明软件的用途、功能特点、运行要求和页面操作流程。各功能章节按用户能够看到的页面、入口、按钮、输入项、提示信息和处理结果进行说明。",
-            "",
-            section_heading(3, "功能特点"),
+            section_heading(section_no + 1, "功能特点"),
             "",
         ]
     )
     for i, module in enumerate(modules[:8], start=1):
         lines.extend([feature_paragraph(module, i), ""])
-    lines.extend([section_heading(4, "系统要求"), "", "| 系统要求 | 最低配置 | 推荐配置 |", "| --- | --- | --- |"])
+    lines.extend([section_heading(section_no + 2, "系统要求"), "", "| 系统要求 | 最低配置 | 推荐配置 |", "| --- | --- | --- |"])
     for row in system_rows:
         lines.append(f"| {row['item']} | {row['minimum']} | {row['recommended']} |")
-    lines.extend(
-        [
-            "",
-            f"请确保实际运行环境满足以上要求，以保证{software_name}能够正常打开页面、提交操作和展示处理结果。若部署方式、客户端形态或服务器环境与本表不同，应以实际确认的申请表环境字段为准。",
-            "",
-        ]
-    )
-    next_index = append_modules_canonical(lines, modules, start_index=5)
+    lines.append("")
+    for paragraph in requirement_paragraphs:
+        lines.extend([paragraph, ""])
+    next_index = append_modules_canonical(lines, modules, start_index=section_no + 3)
     if flow:
         next_index = append_flow_canonical(lines, software_name, flow, start_index=next_index)
     lines.extend([section_heading(next_index, "常见问题解答"), ""])
